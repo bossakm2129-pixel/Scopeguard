@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ScopeGuard</title>
+<style>
+/* layout: left rail of seven stages, one working pane, a persistent STOP control */
+:root{--bg:#f1f4f4;--panel:#fff;--ink:#14252a;--mut:#586a70;--line:#d6dedf;--acc:#0b6b74;--on:#fff;
+--ok:#1d7a43;--okbg:#e0f0e6;--warn:#8a5a00;--warnbg:#faeecb;--bad:#ad2b23;--badbg:#f8e0de;
+--body:"IBM Plex Sans",system-ui,sans-serif;--mono:"IBM Plex Mono",ui-monospace,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0e1719;--panel:#172326;--ink:#e2eaea;--mut:#9aadb1;--line:#304246;--acc:#4fb9c2;--on:#06191b;--ok:#69cc8e;--okbg:#15362278;--warn:#e7bc5c;--warnbg:#42340b80;--bad:#f28b82;--badbg:#4d191680}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0e1719;--panel:#172326;--ink:#e2eaea;--mut:#9aadb1;--line:#304246;--acc:#4fb9c2;--on:#06191b;--ok:#69cc8e;--okbg:#15362278;--warn:#e7bc5c;--warnbg:#42340b80;--bad:#f28b82;--badbg:#4d191680}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 var(--body)}
+h1,h2,h3{line-height:1.25;text-wrap:balance;margin:0}h2{font-size:21px}h3{font-size:15px}p{margin:0}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.shell{display:grid;grid-template-columns:230px minmax(0,1fr);gap:24px;max-width:1240px;margin:auto;padding:20px 16px 60px}
+.rail{display:flex;flex-direction:column;gap:6px;position:sticky;top:12px;align-self:start}
+.brand{font-weight:600;font-size:19px;padding:4px 10px}.brand small{display:block;font:400 11px var(--mono);color:var(--mut)}
+.rail button.tab{display:flex;gap:10px;align-items:baseline;text-align:left;background:none;border:1px solid transparent;color:var(--ink);padding:8px 10px;border-radius:6px}
+.rail button.tab i{font:normal 12px var(--mono);color:var(--mut)}
+.rail button.tab[aria-current="true"]{background:var(--panel);border-color:var(--line);box-shadow:inset 3px 0 var(--acc)}
+.stopbtn{margin-top:12px;background:var(--bad)!important;color:var(--panel)!important;border-color:var(--bad)!important;font-weight:600}
+@media (max-width:800px){.shell{grid-template-columns:minmax(0,1fr);gap:14px}.rail{position:static;flex-direction:row;flex-wrap:wrap}.brand{width:100%}.stopbtn{margin-top:0}}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--panel);border-radius:6px;padding:7px 12px}
+button.primary{background:var(--acc);border-color:var(--acc);color:var(--on);font-weight:500}
+button:disabled{opacity:.45;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+input:not([type=checkbox]),textarea,select{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px;box-sizing:border-box;width:100%;min-width:0}
+textarea{resize:vertical;font:13px/1.5 var(--mono)}
+.stack{display:flex;flex-direction:column;gap:14px;min-width:0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:10px;min-width:0;overflow-wrap:anywhere}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
+label.f{display:flex;flex-direction:column;gap:5px;font-weight:500;font-size:13px}
+label.f small{font-weight:400;color:var(--mut)}
+label.c{display:flex;gap:9px;align-items:baseline}
+.mut{color:var(--mut);font-size:13px}
+.chip{display:inline-block;font:500 11px/1 var(--mono);padding:5px 7px;border-radius:4px;white-space:nowrap}
+.ok{background:var(--okbg);color:var(--ok)}.warn{background:var(--warnbg);color:var(--warn)}.bad{background:var(--badbg);color:var(--bad)}
+.note{border-radius:8px;padding:10px 12px;font-size:14px}
+.cl{display:grid;grid-template-columns:58px minmax(0,1fr);gap:8px;font-size:14px;padding:6px 0;border-top:1px solid var(--line)}
+.cl b{font:500 12px var(--mono);color:var(--acc);padding-top:2px}
+pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px;margin:0;font:12.5px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+dl.t{display:grid;grid-template-columns:120px minmax(0,1fr);gap:4px 10px;margin:0;font-size:14px}dl.t dt{color:var(--mut)}dl.t dd{margin:0}
+@media (max-width:500px){dl.t{grid-template-columns:minmax(0,1fr)}}
+.banner{display:none}.banner.on{display:flex}
+</style>
+<div class="shell">
+<nav class="rail" id="rail"></nav>
+<main class="stack" id="main"></main>
+</div>
+
+<script id="core">
+/* ===== Pure policy + scope logic (no DOM) ===== */
+const THIRD_PARTY=['zendesk.com','atlassian.net','amazonaws.com','cloudfront.net','azurewebsites.net','windows.net','herokuapp.com','github.io','shopify.com','myshopify.com','salesforce.com','force.com','hubspot.com','freshdesk.com','intercom.io','statuspage.io','okta.com','auth0.com','stripe.com','googleapis.com','appspot.com','firebaseapp.com','netlify.app','vercel.app'];
+const lines=t=>(t||'').split(/\r?\n/).map(s=>s.replace(/^\s*(?:[-*•]\s+|\d+[.)]\s+)/,'').trim()).filter(Boolean);
+function ip4(s){const m=/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);if(!m||m.slice(1).some(x=>x>255))return null;return m.slice(1).reduce((a,x)=>a*256+ +x,0)}
+function parseAsset(raw){
+  let s=raw.trim().replace(/^`|`$/g,'');
+  let m=/^(\d+\.\d+\.\d+\.\d+)\/(\d{1,2})$/.exec(s);
+  if(m){const b=ip4(m[1]),n=+m[2];if(b!==null&&n<=32){const size=2**(32-n),lo=Math.floor(b/size)*size;return{kind:'cidr',lo,hi:lo+size-1,raw}}return{kind:'text',raw}}
+  if(/^(https?:\/\/)?(www\.)?(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)(\/|\s|$)/i.test(s)||/^git@/.test(s))return{kind:'repo',raw};
+  if(/^(https?:\/\/)?(play\.google\.com|apps\.apple\.com|itunes\.apple\.com|appgallery\.huawei\.com)(\/|\s|$)/i.test(s))return{kind:'mobile',raw};
+  if(/^(com|org|net|io)\.[a-z0-9_]+(\.[a-z0-9_]+)+$/i.test(s)&&!/\.(com|net|org|io|in|co|uk|example|test)$/i.test(s))return{kind:'mobile',raw};
+  if(/\s/.test(s))return{kind:'text',raw};
+  let wild=false,scheme=null;
+  const sm=/^([a-z][a-z0-9+.-]*):\/\//i.exec(s);
+  if(sm){scheme=sm[1].toLowerCase();if(!/^(https?|wss?)$/.test(scheme))return{kind:'text',raw};s=s.slice(sm[0].length)}
+  if(s.startsWith('*.')){wild=true;s=s.slice(2)}
+  if(s.includes('@'))return{kind:'text',raw};
+  const auth=s.split(/[\/?#]/)[0], pm=/:(\d+)$/.exec(auth);
+  let u;try{u=new URL('https://'+s.replace(/\/\*+$/,'/'))}catch(e){return{kind:'text',raw}}
+  const host=u.hostname.replace(/\.+$/,'');
+  if(!/^[a-z0-9._-]+$/.test(host)||u.pathname.includes('*')||(!host.includes('.')))return{kind:'text',raw};
+  let path=u.pathname.replace(/\/+$/,'');
+  return{kind:wild?'wild':'host',host,port:pm?+pm[1]:null,path,scheme,raw};
+}
+function parseTarget(raw){
+  let s=(raw||'').trim();
+  if(!s)return{error:'Enter a hostname or URL.'};
+  if(/[\s\\*]/.test(s))return{error:'Spaces, backslashes and wildcards are not allowed. Enter one concrete target.'};
+  if(!/^[a-z][a-z0-9+.-]*:\/\//i.test(s))s='https://'+s;
+  if(/%2f|%5c|%2e/i.test(s))return{error:'Encoded slashes or dots can disguise the real path. Enter the decoded URL.'};
+  let u;try{u=new URL(s)}catch(e){return{error:'This is not a valid hostname or URL.'}}
+  if(!/^(https?|wss?):$/.test(u.protocol))return{error:'Only http, https, ws and wss targets can be checked.'};
+  if(u.username||u.password)return{error:'The URL contains an @ credential section, a common way to disguise the real host ('+u.hostname+').'};
+  const host=u.hostname.replace(/\.+$/,'');
+  if(!/^([a-z0-9._-]+|\[[0-9a-f:.]+\])$/.test(host))return{error:'The hostname contains characters that do not belong in a real hostname.'};
+  if(/\/\/|;|%(3[0-9]|4[1-9a-f]|5[0-9a]|6[1-9a-f]|7[0-9a])/i.test(u.pathname))return{error:'The path contains doubled slashes, semicolons or encoded letters, which can slip past a path exclusion. Enter the plain URL.'};
+  const def=/^(https|wss):$/.test(u.protocol)?443:80;
+  return{host,port:u.port?+u.port:def,path:u.pathname,scheme:u.protocol.slice(0,-1),url:u.href};
+}
+const under=(h,d)=>h.endsWith('.'+d);
+function pathIn(p,base,ci){if(!base)return true;if(ci){p=p.toLowerCase();base=base.toLowerCase()}return p===base||p.startsWith(base+'/')}
+function checkScope(raw,P){
+  const t=parseTarget(raw);
+  if(t.error)return{verdict:'blocked',why:t.error};
+  const ip=ip4(t.host);
+  for(const c of P.out){const a=c.asset;let hit=false;
+    if(a.kind==='cidr')hit=ip!==null&&ip>=a.lo&&ip<=a.hi;
+    else if(a.kind==='wild')hit=(t.host===a.host||under(t.host,a.host))&&pathIn(t.path,a.path,true);
+    else if(a.kind==='host')hit=t.host===a.host&&pathIn(t.path,a.path,true);
+    else hit=(c.text.toLowerCase().match(/[a-z0-9-]+(?:\.[a-z0-9-]+)+/g)||[]).some(h=>t.host===h||under(t.host,h));
+    if(hit)return{verdict:'blocked',clause:c,why:'Matches out-of-scope clause '+c.id+'. Exclusions always beat inclusions.',t}}
+  let match=null,portMiss=null;
+  for(const c of P.in){const a=c.asset;let hit=false;
+    if(a.kind==='cidr')hit=ip!==null&&ip>=a.lo&&ip<=a.hi;
+    else if(a.kind==='wild')hit=(under(t.host,a.host)||(t.host===a.host&&P.apex[a.host]==='in'))&&pathIn(t.path,a.path);
+    else if(a.kind==='host')hit=t.host===a.host&&pathIn(t.path,a.path);
+    if(!hit)continue;
+    if(a.scheme&&a.scheme!==t.scheme){portMiss=c;continue}
+    if(a.port?a.port!==t.port:(a.kind!=='cidr'&&![80,443].includes(t.port))){portMiss=c;continue}
+    match=c;break}
+  if(!match){
+    const amb=P.in.find(c=>c.asset.kind==='wild'&&c.asset.host===t.host&&P.apexOpen.includes(t.host));
+    if(amb)return{verdict:'review',clause:amb,why:amb.id+' is a wildcard and does not say whether the apex domain is included. Check with the program, then resolve it on the Policy tab.',t};
+    const non=P.in.find(c=>(c.asset.kind==='repo'||c.asset.kind==='mobile')&&c.text.toLowerCase().includes(t.host));
+    if(non)return{verdict:'blocked',clause:non,why:non.id+' is a '+(non.asset.kind==='repo'?'source-code repository':'mobile app')+'. It can authorise reviewing that '+(non.asset.kind==='repo'?'code':'app')+', but never live testing of '+t.host+', which belongs to someone else.',t};
+    if(portMiss)return{verdict:'review',clause:portMiss,why:'The host matches '+portMiss.id+', but the port or scheme is not the one listed. Get written confirmation from the program first.',t};
+    const tp=THIRD_PARTY.find(d=>t.host===d||under(t.host,d));
+    return{verdict:'blocked',why:tp?'This is on a third-party platform ('+tp+') and no in-scope clause names it. The bounty program cannot authorise testing of someone else\'s service.':'No in-scope clause covers this exact target. Anything not listed is treated as out of scope.',t}}
+  const tp=THIRD_PARTY.find(d=>t.host===d||under(t.host,d));
+  if(tp)return{verdict:'review',clause:match,why:'Listed in '+match.id+', but hosted on a third-party platform ('+tp+'). Confirm the program owns this tenant and that the provider\'s rules allow testing.',t};
+  return{verdict:'allowed',clause:match,why:'Covered by '+match.id+' and matched by no parsed exclusion.',t};
+}
+const METHODS=[
+ {key:'passive',name:'Passive reconnaissance',re:/passive|osint|recon/i,def:'allowed'},
+ {key:'manual',name:'Manual testing with your own accounts',re:/manual/i,def:'unclear'},
+ {key:'crawl',name:'Automated crawling / spidering',re:/crawl|spider/i,auto:1,def:'unclear'},
+ {key:'discovery',name:'Content discovery / fuzzing',re:/fuzz|content discovery|dir(ectory)?[ -]?(brute|busting|enumeration)|wordlist/i,auto:1,def:'unclear'},
+ {key:'scan',name:'Automated vulnerability scanning',re:/scann|nuclei/i,auto:1,def:'unclear'},
+ {key:'upload',name:'File upload testing',re:/upload/i,def:'unclear'},
+ {key:'dos',name:'Denial of service / load testing',re:/\bd?dos\b|denial|stress|\bload test/i,def:'refused'},
+ {key:'brute',name:'Mass brute force / credential stuffing',re:/brute|credential stuffing|password spray/i,def:'refused'},
+ {key:'social',name:'Social engineering / phishing',re:/social eng|phish/i,def:'refused'},
+ {key:'exfil',name:'Data exfiltration',re:/exfiltrat|download.*data|dump/i,def:'refused'},
+ {key:'physical',name:'Physical security testing',re:/physical/i,def:'refused'}
+];
+const GENERIC=/automat|\btools?\b|\bbots?\b/i;
+const COND=/approval|prior|permission from|contact us|on request|\bonly\b|maximum|\bmax\b|limit|provided|as long as|accounts? you|own accounts?|test accounts?|with harmless/i;
+const NEG=/\b(no|not|never|don'?t|do not|prohibit\w*|forbid\w*|forbidden|disallow\w*|banned|without|avoid|refrain)\b|n't\b/i;
+const POS=/\b(allow(ed)?|permit(ted)?|may|welcome|acceptable|fine|ok(ay)?|encouraged)\b/i;
+function classify(rules){
+  const out={};
+  for(const m of METHODS){
+    if(m.def==='refused'){out[m.key]={status:'refused',clauses:rules.filter(r=>m.re.test(r.text))};continue}
+    const hits=rules.filter(r=>m.re.test(r.text)||(m.auto&&GENERIC.test(r.text)&&!METHODS.some(x=>x.auto&&x.re.test(r.text))));
+    const no=hits.filter(r=>NEG.test(r.text.replace(/’/g,"'")));
+    const yes=hits.filter(r=>m.re.test(r.text)&&POS.test(r.text)&&!no.includes(r));
+    out[m.key]=no.length?{status:'prohibited',clauses:no}:yes.length?{status:yes.some(r=>COND.test(r.text))?'conditional':'allowed',clauses:yes}:{status:m.def,clauses:hits};
+  }
+  return out;
+}
+function rateLimit(rules){
+  let best=null,unread=null;
+  const unit=u=>/^s/i.test(u)?1:/^h/i.test(u)?3600:60;
+  for(const r of rules){let found=false,m;
+    const re=/(\d+(?:\.\d+)?)\s*(?:(rps)\b|(?:requests?|reqs?|r)?\s*(?:per|an?|every|each|\/)\s*(\d+)?\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|h)\b)/gi;
+    while((m=re.exec(r.text))){found=true;
+      const secs=m[2]?1:(+m[3]||1)*unit(m[4]),rpm=Math.floor(+m[1]*60/secs);
+      if(rpm<1){unread=r;continue}
+      if(!best||rpm<best.rpm)best={rpm,clause:r}}
+    if(!found&&/rate.?limit|requests?\b.*(per|max|limit)|throttl/i.test(r.text)&&/\d|one|two|three|five|ten/i.test(r.text))unread=r;
+  }
+  return{...(best||{rpm:60,clause:null}),unread};
+}
+function buildPolicy(f,ov,apex){
+  const mk=(p,t)=>lines(t).map((text,i)=>({id:p+'-'+(i+1),text,asset:parseAsset(text)}));
+  const P={in:mk('IN',f.inScope),out:mk('OUT',f.outScope),rules:mk('ROE',f.rules),ex:mk('EX',f.excluded)};
+  P.methods=classify(P.rules);
+  for(const k in (ov||{})){const o=ov[k],cur=P.methods[k];if(!cur||cur.status==='refused'||cur.status==='prohibited')continue;
+    if(o.status==='prohibited')P.methods[k]={status:'prohibited',clauses:cur.clauses,manual:true};
+    else if(o.status==='allowed'&&cur.status==='unclear'){const c=P.rules.find(r=>r.id===o.clause);if(c)P.methods[k]={status:COND.test(c.text)?'conditional':'allowed',clauses:[c],manual:true}}}
+  P.rate=rateLimit(P.rules);
+  P.apex=apex||{};
+  P.apexAll=[...new Set(P.in.filter(c=>c.asset.kind==='wild').map(c=>c.asset.host))].filter(h=>!P.in.some(c=>c.asset.kind==='host'&&c.asset.host===h)&&!P.out.some(c=>(c.asset.kind==='host'||c.asset.kind==='wild')&&c.asset.host===h&&!c.asset.path));
+  P.apexOpen=P.apexAll.filter(h=>!['in','out'].includes(P.apex[h]));
+  return P;
+}
+function textToRows(t){
+  const ls=(t||'').split(/\r?\n/).filter(l=>l.trim());
+  if(ls.some(l=>(l.match(/\|/g)||[]).length>=2))return ls.filter(l=>l.includes('|')&&!/^[\s|:-]+$/.test(l)).map(l=>l.trim().replace(/^\||\|$/g,'').split('|').map(c=>c.trim()));
+  return ls.map(l=>l.trim().split(/\t+|\s{2,}/));
+}
+function rowsToScope(rows,dest){
+  const clean=c=>String(c||'').replace(/\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/[`]|\*\*/g,'').replace(/\s+/g,' ').trim();
+  rows=rows.map(r=>r.map(clean)).filter(r=>r.some(Boolean));
+  const res={in:[],out:[],review:[]};if(!rows.length)return res;
+  const h=rows[0].map(c=>c.toLowerCase());
+  const isHead=h.some(c=>/^(asset|target|identifier|domains?|urls?|hosts?|endpoints?|scope|status|in scope)\b/.test(c))&&!h.some(c=>/[a-z0-9-]\.[a-z]{2,}/.test(c));
+  let ac=0,sc=-1;
+  if(isHead){const a=h.findIndex(c=>/^(asset|target|identifier|domains?|urls?|hosts?|endpoints?)\b/.test(c)&&!/type/.test(c));if(a>=0)ac=a;
+    sc=h.findIndex((c,i)=>i!==ac&&/scope|^status$|submission/.test(c));rows=rows.slice(1)}
+  for(const r of rows){const a=r[ac];if(!a)continue;let to=dest;
+    if(sc>=0){const v=(r[sc]||'').toLowerCase();to=/^(out( of scope)?|no|false|ineligible|not in scope|excluded)$/.test(v)?'out':/^(in( scope)?|yes|true|eligible)$/.test(v)&&!/out/.test(h[sc])?'in':'review';
+      if(/out/.test(h[sc]))to=/^(yes|true)$/.test(v)?'out':'review'}
+    res[to].push(...(to==='review'&&sc>=0?[r.join(' | ')]:a.split(/\s*[,;]\s*/).filter(Boolean)))}
+  return res;
+}
+/* CVSS v3.1 base score */
+function cvss(v){
+  const W={AV:{N:.85,A:.62,L:.55,P:.2},AC:{L:.77,H:.44},UI:{N:.85,R:.62},C:{H:.56,L:.22,N:0},I:{H:.56,L:.22,N:0},A:{H:.56,L:.22,N:0}};
+  const PR=v.S==='C'?{N:.85,L:.68,H:.5}:{N:.85,L:.62,H:.27};
+  const iss=1-(1-W.C[v.C])*(1-W.I[v.I])*(1-W.A[v.A]);
+  const imp=v.S==='C'?7.52*(iss-.029)-3.25*Math.pow(iss-.02,15):6.42*iss;
+  const ex=8.22*W.AV[v.AV]*W.AC[v.AC]*PR[v.PR]*W.UI[v.UI];
+  const up=x=>{const n=Math.round(x*1e5);return n%1e4===0?n/1e5:(Math.floor(n/1e4)+1)/10};
+  const s=imp<=0?0:up(Math.min((v.S==='C'?1.08:1)*(imp+ex),10));
+  return{score:s,label:s===0?'None':s<4?'Low':s<7?'Medium':s<9?'High':'Critical',vector:'CVSS:3.1/'+['AV','AC','PR','UI','S','C','I','A'].map(k=>k+':'+v[k]).join('/')};
+}
+</script>
+
+<script>
+const EX={name:'Northwind Storefront (example program)',
+description:'Online store with customer accounts, order history, a REST API and product review uploads. All domains here are fictional.',
+inScope:'shop.northwind.example\napi.northwind.example/v2\n*.staging.northwind.example',
+version:'2026-12-01',
+outScope:'blog.northwind.example\npayments.staging.northwind.example\nshop.northwind.example/admin\nAny service operated by a third party',
+rules:'Manual testing is welcome using accounts you registered yourself.\nAutomated crawling is allowed at a maximum of 3 requests per second.\nDo not run automated vulnerability scanners.\nFile upload testing is permitted with harmless image or text files only.\nNo denial of service, brute force, or social engineering.\nStop and report immediately if you encounter another customer\'s data.\nSafe harbour applies to research that follows this policy.\nDo not disclose findings publicly before we confirm a fix.',
+excluded:'Self-XSS\nClickjacking on pages with no sensitive actions\nMissing security headers without demonstrated impact\nLogout CSRF\nRate limiting on non-authentication endpoints'};
+const KEY='scopeguard.v1';
+let S={f:{...EX},ov:{},apex:{},ack:{},log:[],baseline:null,targets:[],asset:'',hunt:{step:0,done:{},notes:{}},auth:{},stop:null,rep:{},example:true};
+try{const s=JSON.parse(localStorage.getItem(KEY));if(s&&s.f)S={...S,...s}}catch(e){}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
+let P=buildPolicy(S.f,S.ov,S.apex);
+let DL=null,lastImport='';
+function log(event,target,tool,ref){S.log.push({at:new Date().toISOString(),event,target:target||'',tool:tool||'',ref:ref||'',policy:S.f.version||'unversioned'});if(S.log.length>2000)S.log.shift();save()}
+const ids=k=>P.methods[k].clauses.map(c=>c.id+':'+c.text).join('|');
+const usable=k=>P.methods[k].status==='allowed'||(P.methods[k].status==='conditional'&&S.ack[k]===ids(k));
+const versionLine=()=>'Policy version: '+esc(S.f.version||'not recorded')+(S.baseline?' · last confirmed '+esc(S.baseline.at.slice(0,10)):' · not yet confirmed');
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const chip=s=>({conditional:'<span class="chip warn">ALLOWED WITH CONDITIONS</span>',allowed:'<span class="chip ok">ALLOWED</span>',unclear:'<span class="chip warn">NOT STATED</span>',review:'<span class="chip warn">NEEDS REVIEW</span>',prohibited:'<span class="chip bad">PROHIBITED</span>',refused:'<span class="chip bad">ALWAYS REFUSED</span>',blocked:'<span class="chip bad">BLOCKED</span>'}[s]);
+const riskChip=r=>'<span class="chip '+({Low:'ok',Medium:'warn',High:'bad'}[r])+'">'+r.toUpperCase()+' RISK</span>';
+const okTargets=()=>S.targets.map(x=>({raw:x,...checkScope(x,P)})).filter(x=>x.verdict==='allowed');
+function fingerprint(){return JSON.stringify([S.f.inScope,S.f.outScope,S.f.rules,S.f.excluded,S.f.version||'',S.apex])}
+const AUTH=[['read','I read the live program policy today, including updates, and this text matches it.'],['open','The program is open and I am eligible to take part.'],['accounts','I have at least two test accounts that I own, and I will only access data belonging to them.'],['rate','I will stay under the rate limit across all my tools combined.'],['stop','I will stop immediately if I see real customer data or access I did not expect.']];
+const authorised=()=>!S.stop&&!P.apexOpen.length&&S.auth.fp===fingerprint()&&AUTH.every(a=>S.auth[a[0]]);
+
+const TESTS=[
+['Passive reconnaissance','passive','Certificate transparency review','Find hostnames the organisation has published in public TLS logs.','Hostname list with source and date. Run each through Scope check.','Low'],
+['Passive reconnaissance','passive','Archived URL review','Learn historical paths and parameters without contacting the target.','Interesting paths, parameter names, archive timestamps. Do not open leaked data.','Low'],
+['Passive reconnaissance','passive','Public docs and changelog review','Understand features, roles and recently shipped functionality.','Links to docs, feature list, roles mentioned.','Low'],
+['Active discovery','manual','Single-host liveness check','Confirm a verified host responds and note its technology.','Status code, title, redirect chain. Re-check scope on every redirect.','Low'],
+['Active discovery','crawl','Scoped, rate-limited crawl','Enumerate reachable pages and endpoints.','URL inventory, crawl settings used, start and end time.','Medium'],
+['Active discovery','discovery','Small-wordlist content discovery','Find unlinked routes using a short, targeted list.','Wordlist name and size, request rate, matching paths.','Medium'],
+['Active discovery','scan','Curated template scan','Check for a few known misconfigurations. Every hit needs manual confirmation.','Template IDs, raw request and response, your manual reproduction.','High'],
+['Attack-surface mapping','manual','Endpoint inventory','Record methods, parameters and content types while using the app normally.','Table of method, path, parameters, auth required.','Low'],
+['Attack-surface mapping','manual','Role and permission matrix','Write down what anonymous, user A, user B and any higher role should be able to do.','Role x action matrix with the expected result for each cell.','Low'],
+['Manual testing','manual','Authentication and session handling','Check logout, password change and reset flows invalidate sessions and tokens. Own accounts only, no guessing.','Request/response pairs before and after, redacted tokens.','Medium'],
+['Manual testing','manual','Access control (IDOR / BOLA)','As user A, request an object owned by your user B. One object is enough.','Both account IDs, the single request, the response showing B\'s test data.','High'],
+['Manual testing','manual','Input handling','Check whether a unique harmless marker is reflected, stored or interpreted unsafely.','Input, sink, rendering context, minimal non-destructive proof.','Medium'],
+['Manual testing','manual','API authorisation and field handling','Check object-level and function-level authorisation and unexpected writable fields on your own objects.','Baseline request, modified request, state before and after.','High'],
+['Manual testing','manual','Business logic','Test step skipping, negative quantities or repeated coupons without completing real purchases.','Intended flow, deviating flow, resulting state. Note anything to clean up.','High'],
+['Manual testing','upload','File upload validation','Check type, extension, size and access rules using benign marker files. No web shells.','File hash, request, storage URL, who can read it. Delete the file afterwards.','High'],
+['Manual testing','manual','Client-side behaviour','Review DOM sinks, postMessage handlers, redirects and data kept in browser storage.','Source location, trigger, browser and version, screenshot.','Medium'],
+['Validation','manual','Reproduce from a clean session','Prove the bug is real and not an artefact of your cookies, proxy or cache.','Second successful run with timestamps, numbered steps.','Low'],
+['Validation','manual','Impact and exclusion check','State what an attacker gains, at the minimum proof needed, and compare it to the excluded types.','One-sentence impact, matching or non-matching EX clauses.','Low'],
+['Report writing',null,'Draft and redact the submission','Give triage everything needed to reproduce in five minutes.','Completed Report tab, redacted screenshots, duplicate-check notes.','Low']];
+
+const HUNT=[
+['Confirm authorisation','Nothing else unlocks until the policy is confirmed.',[]],
+['Passive reconnaissance','Build a picture without sending traffic to the target.',['Search certificate transparency logs for the root domains','Review archived URLs','Read docs, changelogs and disclosed reports','List candidate hosts. They are leads, not targets.']],
+['Verify each asset against scope','A host is only a target once the checker says Allowed.',['Run every candidate through Scope check','Drop everything Blocked','Email the program about anything Needs review']],
+['Map endpoints and user roles','Know what should happen before testing what does happen.',['Register test account A and test account B','Browse every feature with your proxy recording','Write the endpoint inventory','Write the role and permission matrix']],
+['Test authentication','Own accounts only. Never guess other people\'s credentials.',['Logout invalidates the session server-side','Password change revokes other sessions','Reset tokens are single-use and expire','MFA cannot be skipped by requesting a later step directly']],
+['Test access control','Cross your own accounts. One proven object is enough.',['Read B\'s object as A','Edit B\'s disposable object as A','Call privileged functions as a normal user','Repeat key requests with no session']],
+['Test input handling','Use harmless markers and the smallest possible proof.',['Reflected output by context (HTML, attribute, JS)','Stored output visible only to your accounts','Error behaviour on malformed input','Redirect and URL parameters']],
+['Test APIs','The UI is not the access-control layer.',['Compare API versions that are in scope','Try undocumented methods on known routes, avoiding DELETE on anything you do not own','Check for extra writable fields','Check responses for fields the UI never shows']],
+['Test business logic','Break assumptions without costing anyone money.',['Skip or reorder workflow steps','Boundary values: zero, negative, very large','Reuse single-use codes on your own account','Stop before any real payment, message or shipment']],
+['Test file uploads','Benign files only. Clean up afterwards.',['Extension versus content-type mismatch','Who can read the stored file','Filename handling','Delete every file you uploaded']],
+['Test client-side behaviour','Much of this is readable in developer tools.',['DOM XSS sources and sinks','postMessage origin checks','Secrets or tokens in bundles (do not use any you find)','Sensitive data in local or session storage']],
+['Validate impact','No report until it reproduces and it matters.',['Reproduced twice from a clean session','Impact stated without speculation','Checked against every excluded type','Checked for duplicates','Test data and files cleaned up']],
+['Submit','Move to the Report tab and write it up.',['Report checklist is complete','Screenshots and logs are redacted','Submitted only through the program\'s official channel']]];
+const METHOD_FOR_STEP={3:'manual',4:'manual',5:'manual',6:'manual',7:'manual',8:'manual',9:'upload',10:'manual'};
+/* per test: preconditions, manual steps, expected secure behaviour, stop condition, suggested severity */
+const CARD={
+'Certificate transparency review':['None',['Search a public CT log for the root domain','Save hostnames with the date','Run each through Scope check'],'Not applicable: this builds a lead list','Results point to another organisation','Informational'],
+'Archived URL review':['None',['Query a web archive index','Group results by path and parameter name','Do not open archived files that look like personal data or secrets'],'Not applicable: this builds a lead list','An archived result contains personal data or credentials','Informational'],
+'Public docs and changelog review':['None',['Read docs and release notes','List features, roles and recent changes','Note known issues'],'Not applicable','None beyond the program rules','Informational'],
+'Single-host liveness check':['Verified target',['Send one normal request','Record status and headers','Check any redirect destination in Scope check before following it'],'Host serves only what it is meant to publish','A redirect leaves scope','Informational to Low'],
+'Scoped, rate-limited crawl':['Verified target, crawling permitted',['Exclude logout, destructive and out-of-scope paths','Start at depth 2 under the rate ceiling','Watch the run and review the URL list'],'Private pages require a session','Errors climb, the site slows or out-of-scope URLs appear','Informational to Low'],
+'Small-wordlist content discovery':['Verified target, discovery permitted, no excluded paths on the host',['Pick a short, relevant wordlist','Run single-threaded under the rate ceiling','Open hits manually, one at a time'],'Unlinked admin or backup paths are absent or protected','Rate-limit responses, degraded service or exposed data','Low to High'],
+'Curated template scan':['Verified target, scanning permitted',['Read each template before selecting it','Run under the rate ceiling','Reproduce every hit by hand'],'No known misconfiguration is present','A template changes state or the service degrades','Low to High'],
+'Endpoint inventory':['Test account',['Record traffic in your proxy','Use each feature once','Write down method, path, parameters and auth state'],'Only intended endpoints are reachable','Other users\' data appears in any response','Informational'],
+'Role and permission matrix':['Two test accounts',['List roles','List actions','Fill in the expected result for each pair before testing it'],'Every cell has a clear intended answer','You would need an account you do not own','Informational'],
+'Authentication and session handling':['Two sessions on your own account',['Sign in on two browsers','Log out or change the password in one','Replay one read-only request from the other'],'The old session is rejected','You land in an account that is not yours','Medium to High'],
+'Access control (IDOR / BOLA)':['Two test accounts, each with one object you created',['Note the ID of B\'s object','As A, send one read request for that ID','Compare the returned fields with B\'s view'],'403 or 404 with none of B\'s data','Data from anyone other than B is returned','Medium to Critical'],
+'Input handling':['Test account',['Choose a unique harmless text marker','Submit it in one field','Find where it appears and how it is encoded'],'Input is treated as data in every context','It would display to other users or touch data you do not own','Low to High'],
+'API authorisation and field handling':['Two test accounts or two roles',['Capture a normal request','Change one thing: the role, the object or one extra field','Compare state before and after'],'Server rejects or ignores the change','A write affects anything you do not own','Medium to Critical'],
+'Business logic':['Test account, a flow with no real-world cost',['Write down the intended order of steps','Skip or repeat one step','Stop before payment, shipment or messaging'],'Server enforces order and value limits','Money, stock or another person would be affected','Low to High'],
+'File upload validation':['Test account, uploads permitted',['Prepare a benign file with a marker','Change only the extension or content type','Check who can read it, then delete it'],'File is rejected or stored inert and private','You can see other people\'s files or anything executes','Medium to Critical'],
+'Client-side behaviour':['Browser developer tools',['Read the relevant scripts','Trace one untrusted source to a sink','Confirm in your own session with a harmless marker'],'Origins are checked and untrusted data never reaches a dangerous sink','You find a live secret: report it and do not use it','Low to High'],
+'Reproduce from a clean session':['A candidate finding',['Open a fresh browser profile','Follow your written steps exactly','Record the time and result'],'Not applicable: this confirms the finding','Reproducing would expose more data','Not applicable'],
+'Impact and exclusion check':['A reproduced finding',['Write the impact in one sentence','Compare it with every EX clause','Remove any claim you did not observe'],'Not applicable','Proving more impact would need riskier testing: ask the program first','Not applicable'],
+'Draft and redact the submission':['A validated finding',['Fill in the Report tab','Redact tokens, emails and screenshots','Verify every sentence yourself'],'Not applicable','The draft contains data you should not hold','Not applicable']};
+
+const TOOLS=[
+['Burp Suite','Both','manual','Intercepting proxy for reading and replaying requests.','Core tool for manual testing. Set Target > Scope first. Scanner and Intruder are active and need separate permission.',null],
+['OWASP ZAP','Both','manual','Open-source intercepting proxy and scanner.','Passive rules on your own browsing are low risk. Spider needs crawling permission and Active Scan needs scanning permission. Use Protected mode with a defined Context.',null],
+['Browser developer tools','Passive while observing','manual','Inspect network calls, storage, cookies and client-side code.','First stop for mapping and client-side review. Editing and resending a request is active testing.',null],
+['subfinder','Passive','passive','Collects known subdomains from third-party data sources.','For wildcard scope. Its output is unverified: check every host before touching it.',(t,r,d)=>`subfinder -d ${d} -silent -o candidates.txt`],
+['Waybackurls','Passive','passive','Pulls historical URLs from web archives.','For finding old paths and parameters. Archived URLs may now be out of scope.',(t,r,d)=>`echo ${d} | waybackurls > archived.txt`],
+['httpx','Active (light)','manual','Probes a host for status, title and technology.','On one verified host, to see what is running.',(t,r)=>`httpx -u ${q(t.url)} -status-code -title -tech-detect -threads 1 -rate-limit-minute ${r}`],
+['Katana','Active','crawl','Crawls a web app and extracts endpoints.','Only when automated crawling is allowed. Exclude logout and destructive routes.',(t,r,d,L)=>`katana -u ${q(t.url)} -depth 2 -field-scope fqdn -concurrency 1 -parallelism 1 -rate-limit-minute ${r}${L.base?' -crawl-scope '+q('^https?://'+rx(t.host)+'(:[0-9]+)?'+rx(L.base)+'(/|$|[?])'):''} -crawl-out-scope ${q('(?i)(logout|signout|delete|admin'+L.ex.map(c=>'|'+rx(c.asset.path)).join('')+')')}`],
+['Gobuster','Active','discovery','Requests paths from a wordlist to find unlinked content.','Only when content discovery is allowed, with a short list.',(t,r)=>`gobuster dir -u ${q(t.url)} -w ./short-wordlist.txt --threads 1 --delay ${Math.ceil(60000/r)}ms`],
+['ffuf','Active','discovery','Fuzzes paths, parameters or values.','Only when fuzzing is allowed. Never point it at login, OTP or password fields.',(t,r)=>`ffuf -u ${q(t.url.replace(/\/?$/,'/FUZZ'))} -w ./short-wordlist.txt -t 1 -p ${(60/r).toFixed(2)}`],
+['Nuclei','Active','scan','Runs templated checks for known issues.','Only when automated scanning is explicitly allowed. Review the selected templates first; tags alone do not guarantee a template is harmless.',(t,r)=>`nuclei -u ${q(t.url)} -tags misconfig,exposure -exclude-tags dos,fuzz,intrusive,bruteforce -c 1 -rate-limit ${r} -rate-limit-duration 1m -no-interactsh`]];
+TOOLS.push(
+['Amass','Passive with -passive','passive','Maps subdomains from public data sources.','A second source next to subfinder. Without -passive, some modes resolve or probe hosts.',(t,r,d)=>`amass enum -passive -d ${d}`],
+['LinkFinder','Passive on saved files','passive','Extracts endpoints from JavaScript.','Run it on a bundle you saved while browsing. Pointing it at a URL makes it fetch from the target.',(t,r,d)=>`python3 linkfinder.py -i ./saved-bundle.js -o cli`],
+['Postman','Active','manual','Builds and replays API requests.','Comparing roles and object access with your own accounts. Do not use the collection runner as a scanner.',null],
+['mitmproxy','Both','manual','Scriptable intercepting proxy.','Inspecting web or mobile API traffic from your own device and accounts. Modifying or replaying is active.',null],
+['EyeWitness','Active','crawl','Visits a list of hosts and screenshots them.','Prioritising many verified hosts. It contacts every host in the list, so verify the whole list first.',null],
+['Aquatone','Active','crawl','Screenshots and clusters web hosts.','Visual triage of verified hosts. The project is old and unmaintained, so check it still suits you.',null]);
+/* category, typical impact, permission needed */
+const META={'Burp Suite':['Proxy / API testing','Low by hand, high with Scanner or Intruder','Yes for Scanner and Intruder'],'OWASP ZAP':['Proxy and manual testing','Low passive, high with Active Scan','Yes for Spider and Active Scan'],'Browser developer tools':['JavaScript analysis','Minimal','Normal in-scope use'],'subfinder':['Subdomain discovery','None on the target','Usually not, check the rules'],'Waybackurls':['Content discovery','None on the target','Usually not, check the rules'],'httpx':['Live-host probing','Low','Target must be in scope'],'Katana':['Content discovery','Medium','Yes: automated crawling'],'Gobuster':['Content discovery','Medium to high','Yes: content discovery'],'ffuf':['Content discovery','Medium to high','Yes: fuzzing'],'Nuclei':['Template scanning','High','Yes: automated scanning'],'Amass':['Subdomain discovery','None on the target in passive mode','Usually not, check the rules'],'LinkFinder':['JavaScript analysis','None when run on a saved file','Usually not'],'Postman':['API testing','Low to medium','Manual testing must be permitted'],'mitmproxy':['API testing','Low to medium','Manual testing must be permitted'],'EyeWitness':['Visual triage','Medium','Yes: automated visits'],'Aquatone':['Visual triage','Medium','Yes: automated visits']};
+const rx=x=>x.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+function pathLimits(cur){const h=cur.t.host;return{ex:P.out.filter(c=>(c.asset.kind==='host'&&c.asset.host===h||c.asset.kind==='wild'&&(h===c.asset.host||under(h,c.asset.host)))&&c.asset.path),base:cur.clause.asset.path||''}}
+const q=s=>"'"+s.replace(/'/g,"%27")+"'";
+
+const TABS=[['program','Program'],['policy','Policy'],['scope','Scope check'],['workflow','Workflow'],['hunt','Guided hunt'],['tools','Tools'],['report','Report'],['log','Audit log']];
+let tab=TABS.some(t=>'#'+t[0]===location.hash)?location.hash.slice(1):'policy';
+function go(t){tab=t;try{history.replaceState(null,'','#'+t)}catch(e){}render()}
+addEventListener('hashchange',()=>{const h=location.hash.slice(1);if(TABS.some(t=>t[0]===h)){tab=h;render()}});
+
+function stopBanner(){return S.stop?`<div class="card bad"><h2>Testing is stopped</h2>
+<ol><li>Send no more requests to the target, including to confirm the issue.</li><li>Do not open, copy, screenshot further or share the data.</li><li>Write down the time, the URL and the last action you took.</li><li>Report through the program's official channel now, and ask how to delete anything you hold.</li><li>Keep your existing proxy history and logs unaltered as evidence. Delete nothing until the program tells you how.</li><li>Resume only after the program says so in writing.</li></ol>
+<pre id="incident">Subject: Testing paused: possible exposure of non-test data
+
+Program: ${esc(S.f.name)}
+Time (UTC): ${esc(S.stop)}
+Affected URL: [fill in]
+Last action taken: [fill in]
+
+I encountered what appears to be real data or unexpected access while testing within your program. I stopped immediately and have not explored further. I have not included the data in this message. Please advise on a secure channel, any deletion steps, and whether I may resume.</pre>
+<div class="row"><button data-copy="incident">Copy message</button></div>
+<label class="f">To resume, type: program confirmed<input id="resume" autocomplete="off"></label>
+<div class="row"><button id="resumeBtn">Resume testing</button></div></div>`:''}
+
+const V={};
+V.program=()=>`<h2>Program details</h2><p class="mut">Paste from the program page, one asset or rule per line. Everything stays in this browser. Editing scope or rules resets your authorisation confirmation.</p>
+${S.example?'<div class="note warn">A fictional example program is loaded so you can try the tool. Clear it to enter your own.</div>':''}
+<div class="card"><details><summary><strong>Import a scope table</strong> (Markdown, HTML or plain text)</summary><div class="stack" style="margin-top:12px"><label class="f">Paste the table<textarea id="tbl" rows="5" placeholder="| Asset | Scope |"></textarea></label><label class="f">If the table has no in/out column, add its rows to<select id="tblDest"><option value="review">Nothing yet, show them to me</option><option value="in">In scope</option><option value="out">Out of scope</option></select></label><div class="row"><button id="tblRead">Read table</button></div></div></details>${lastImport}</div>
+<div class="card">${[['name','Program name','',1],['version','Policy version or date','As shown on the program page, e.g. 2026-12-01',1],['description','Description','',3],['inScope','In-scope assets','One per line. Hosts, *.wildcards, host/path and IPv4 ranges are understood.',5],['outScope','Out-of-scope assets','Always override in-scope matches',5],['rules','Rules of engagement','One rule per line so each gets a clause ID',7],['excluded','Excluded vulnerability types','One per line',5]].map(([k,l,h,n])=>`<label class="f">${l}<small>${h}</small>${n==1?`<input id="f-${k}" value="${esc(S.f[k])}">`:`<textarea id="f-${k}" rows="${n}">${esc(S.f[k])}</textarea>`}</label>`).join('')}
+<div class="row"><button class="primary" id="parse">Build policy</button><button id="clear">Clear for a new program</button><button id="loadEx">Load example</button></div>
+<div id="confirmClear" class="row" hidden><span>This erases the program, targets, notes and report draft.</span><button id="clearYes">Erase</button><button id="clearNo">Keep</button></div></div>`;
+
+const tag=c=>{if(!c.asset||!/^(IN|OUT)/.test(c.id))return'';const k=c.asset.kind,i=c.id[0]==='I';const t=k==='repo'?'REPOSITORY'+(i?', NO LIVE TESTING':''):k==='mobile'?'MOBILE APP'+(i?', NO LIVE TESTING':''):k==='text'?(i?'NOT MACHINE-READABLE, UNLOCKS NOTHING':'READ AND APPLY YOURSELF'):'';return t?' <span class="chip warn">'+t+'</span>':''};
+const clauseList=a=>a.length?a.map(c=>`<div class="cl"><b>${c.id}</b><span>${esc(c.text)}${tag(c)}</span></div>`).join(''):'<p class="mut">None listed.</p>';
+function diffCard(){const b=S.baseline;if(!b)return'';let out='';
+ for(const [k,l] of [['version','Policy version'],['inScope','In scope'],['outScope','Out of scope'],['rules','Rules'],['excluded','Excluded findings']]){const o=lines(b.f[k]),n=lines(S.f[k]);
+  const d=[...n.filter(x=>!o.includes(x)).map(x=>'+ '+x),...o.filter(x=>!n.includes(x)).map(x=>'− '+x)];if(d.length)out+=`<h3>${l}</h3><pre>${esc(d.join('\n'))}</pre>`}
+ return out?`<div class="card"><h3>Changed since you last confirmed (${esc(b.at.slice(0,10))})</h3><p class="mut">Read these before you test again.</p>${out}</div>`:''}
+function termsCard(){const all=[...P.rules.map(c=>[c.id,c.text]),...lines(S.f.description).map(t=>['Description',t])];
+ const row=(l,re)=>{const h=all.filter(x=>re.test(x[1]));return `<div class="cl" style="grid-template-columns:minmax(0,1fr)"><div><strong>${l}</strong><br>${h.length?h.map(x=>esc(x[0]+': '+x[1])).join('<br>'):'<span class="mut">Nothing found. Check the program page.</span>'}</div></div>`};
+ return `<div class="card"><h3>Terms</h3>${row('Safe harbour',/safe.?harbou?r|legal action/i)}${row('Disclosure',/disclos|publish|confidential/i)}${row('Test accounts',/accounts?\b/i)}</div>`}
+function apexCard(){return P.apexAll.length?`<div class="card"><h3>Does the wildcard include the apex domain?</h3><p class="mut">Programs differ on this. Check the policy or ask them. You can't confirm authorisation until every one is answered.</p>${P.apexAll.map(h=>`<label class="f">Is <code>${esc(h)}</code> itself in scope?<select data-apex="${esc(h)}" id="apex-${esc(h)}"><option value="">Not resolved</option><option value="out" ${S.apex[h]==='out'?'selected':''}>No, subdomains only</option><option value="in" ${S.apex[h]==='in'?'selected':''}>Yes, the program confirms the apex is included</option></select></label>`).join('')}</div>`:''}
+V.policy=()=>`<h2>${esc(S.f.name||'Untitled program')}</h2><p>${esc(S.f.description)}</p>
+${S.example?'<div class="note warn">Fictional example program. Replace it on the Program tab.</div>':''}
+<p class="mut">${versionLine()}</p>${diffCard()}${apexCard()}
+<div class="cols"><div class="card"><h3>In scope</h3>${clauseList(P.in)}</div><div class="card"><h3>Out of scope</h3>${clauseList(P.out)}</div></div>
+<div class="card"><h3>Testing methods</h3><p class="mut">Read from your rules by keyword. Check each one against the original wording. You can make a method stricter, or allow a "not stated" method only by citing the clause that permits it.</p>
+${METHODS.map(m=>{const r=P.methods[m.key];return `<div class="cl" style="grid-template-columns:minmax(0,1fr)"><div class="stack" style="gap:6px"><div class="row">${chip(r.status)}<strong>${m.name}</strong><span class="mut">${r.clauses.map(c=>c.id).join(', ')||(r.status==='allowed'?'default for in-scope assets, subject to all rules':r.status==='refused'?'built-in guardrail':'no clause found')}</span>
+${r.manual?`<button data-unov="${m.key}">Undo my change</button>`:['allowed','conditional'].includes(r.status)?`<button data-ban="${m.key}">Mark prohibited</button>`:''}</div>
+${r.status==='conditional'?`<label class="c"><input type="checkbox" data-ack="${m.key}" ${usable(m.key)?'checked':''}><span>I meet the conditions: ${r.clauses.map(c=>esc(c.text)).join(' ')}</span></label>`:''}
+${r.status==='unclear'&&P.rules.length?`<div class="row"><select id="cite-${m.key}" data-cite="${m.key}" style="max-width:100%"><option value="">Allow by citing a clause…</option>${P.rules.map(c=>`<option value="${c.id}">${c.id}: ${esc(c.text.slice(0,70))}</option>`).join('')}</select></div>`:''}</div></div>`}).join('')}</div>
+<div class="cols"><div class="card"><h3>Rules of engagement</h3>${clauseList(P.rules)}<div class="note ${P.rate.clause?'ok':'warn'}">Rate ceiling: <strong>${P.rate.rpm} requests/minute</strong> ${P.rate.clause?'from '+P.rate.clause.id:'(no limit detected, so a conservative 1 request/second default applies)'}</div>${P.rate.unread?`<div class="note bad">${P.rate.unread.id} looks like a rate rule I could not read, so tool commands are hidden. Rewrite it on the Program tab as, for example, “Maximum 10 requests per minute”.</div>`:''}</div>
+<div class="card"><h3>Excluded vulnerability types</h3>${clauseList(P.ex)}</div></div>${termsCard()}`;
+
+V.scope=()=>`<h2>Scope check</h2><p class="mut">Default deny. A target is allowed only if an in-scope clause covers it and no exclusion matches. Re-check after every redirect.</p>
+<form class="card" id="scopeForm"><label class="f">Hostname or URL<input id="target" class="t" placeholder="https://shop.northwind.example/orders" autocomplete="off"></label><div class="row"><button class="primary">Check and add</button></div></form>
+<div class="card"><h3>Checked targets</h3>${S.targets.length?S.targets.map((x,i)=>{const r=checkScope(x,P);return `<div class="cl" style="grid-template-columns:minmax(0,1fr)"><div class="stack" style="gap:6px"><div class="row">${chip(r.verdict)}<code>${esc(x)}</code><button data-del="${i}">Remove</button></div><span class="mut">${esc(r.why)}${r.clause?' “'+esc(r.clause.text)+'”':''}</span></div></div>`}).join(''):'<p class="mut">Nothing checked yet. Try <code>shop.northwind.example/admin/users</code> or <code>evil-northwind.example</code> with the example program.</p>'}</div>`;
+
+function targetPicker(){const t=okTargets();if(!t.some(x=>x.raw===S.asset))S.asset=t[0]?.raw||'';
+return t.length?`<label class="f">Verified target<select id="asset">${t.map(x=>`<option ${x.raw===S.asset?'selected':''}>${esc(x.raw)}</option>`).join('')}</select></label>`:`<div class="note warn">No verified target yet. Add one on the Scope check tab to unlock active tests.</div>`}
+V.workflow=()=>{const pick=targetPicker();const cur=okTargets().find(x=>x.raw===S.asset);let last='';
+return `<h2>Hunting workflow</h2><p class="mut">${versionLine()}</p>${pick}${!authorised()&&!S.stop?'<div class="note warn">Active tests stay locked until you confirm authorisation in Guided hunt, step 1.</div>':''}
+${TESTS.map(([ph,m,name,obj,ev,risk])=>{const head=ph!==last?`<h3 style="margin-top:10px">${last=ph}</h3>`:'';
+ const r=m?P.methods[m]:{status:'allowed',clauses:[]};let st=r.status,asset,clause;
+ const live=P.in.filter(c=>['host','wild','cidr'].includes(c.asset.kind));
+ if(m==='passive'){asset=live.map(c=>c.text).join(', ')||'No parseable in-scope asset';clause=live.map(c=>c.id).join(', ')||'none';if(!live.length)st='blocked'}
+ else if(!m){asset=cur?cur.t.url:'Your validated finding';clause='No target traffic involved'}
+ else{asset=cur?cur.t.url:'None selected';clause=cur?cur.clause.id+' “'+cur.clause.text+'”'+(r.clauses.length?' + '+r.clauses.map(c=>c.id+' “'+c.text+'”').join(' + '):''):'No verified asset';if((st==='allowed'||st==='conditional')&&!cur)st='blocked'}
+ if(st==='unclear')clause+='. No clause permits this method yet';
+ if(st==='prohibited')clause='Prohibited by '+(r.clauses.map(c=>c.id+' “'+c.text+'”').join(', ')||'your own restriction');
+ const [pre,steps,expect,stop,sev]=CARD[name],show=st==='allowed'||st==='conditional';
+ return head+`<div class="card"><div class="row">${chip(st)}${riskChip(risk)}<strong>${name}</strong></div><dl class="t"><dt>Objective</dt><dd>${obj}</dd><dt>Asset</dt><dd>${esc(asset)}</dd><dt>Evidence</dt><dd>${ev}</dd><dt>Policy clause</dt><dd>${esc(clause)}</dd></dl>${show?`<details><summary>Full test card</summary><dl class="t" style="margin-top:10px"><dt>Preconditions</dt><dd>${pre}</dd><dt>Manual steps</dt><dd>${steps.map((x,n)=>(n+1)+'. '+x).join('<br>')}</dd><dt>Secure behaviour</dt><dd>${expect}</dd><dt>Stop if</dt><dd>${stop}</dd><dt>Severity range</dt><dd>${sev}</dd></dl></details>`:''}</div>`}).join('')}`};
+
+V.hunt=()=>{const i=S.hunt.step,[title,why,items]=HUNT[i];const d=S.hunt.done;
+let body;
+if(i===0)body=`${AUTH.map(a=>`<label class="c"><input type="checkbox" data-auth="${a[0]}" ${S.auth.fp===fingerprint()&&S.auth[a[0]]?'checked':''}>${a[1]}</label>`).join('')}<p class="mut">${versionLine()}<br>Verified targets: ${esc(okTargets().map(x=>x.raw).join(', ')||'none yet')}<br>Permitted methods: ${esc(METHODS.filter(x=>['allowed','conditional'].includes(P.methods[x.key].status)).map(x=>x.name).join(', ')||'none yet')}<br>Rate ceiling: ${P.rate.rpm} requests/minute.</p>${P.apexOpen.length?'<div class="note bad">Resolve the apex domain question on the Policy tab before you confirm.</div>':''}`;
+else{const m=METHOD_FOR_STEP[i];
+ body=m&&!usable(m)?`<div class="note bad">This step is locked: ${P.methods[m].status==='unclear'?'the rules do not state that this is allowed ('+(m==='upload'?'file upload testing':'manual testing')+'). Cite a permitting clause on the Policy tab, or skip it.':P.methods[m].status==='conditional'?'it is allowed with conditions. Read and confirm them on the Policy tab.':'the policy prohibits it. Skip this step.'}</div>`:items.map((t,j)=>`<label class="c"><input type="checkbox" data-done="${i}.${j}" ${d[i+'.'+j]?'checked':''}>${t}</label>`).join('')+`<label class="f">Notes for this step<textarea id="notes" rows="5">${esc(S.hunt.notes[i]||'')}</textarea></label>`}
+let block='';
+if(i===0&&!authorised())block='Tick all five to continue.';
+if(i===2&&!okTargets().length)block='Add at least one target that the Scope check marks Allowed.';
+return `<h2>Guided hunt</h2><div class="row">${HUNT.map((h,k)=>`<button data-step="${k}" ${k>0&&!authorised()||k>2&&!okTargets().length?'disabled':''} ${k===i?'class="primary"':''} title="${h[0]}" aria-label="Step ${k+1}: ${h[0]}">${k+1}</button>`).join('')}</div>
+<div class="card"><h3>Step ${i+1} of ${HUNT.length}: ${title}</h3><p class="mut">${why}</p>${body}
+${block?`<div class="note warn">${block}</div>`:''}
+<div class="row">${i?`<button data-step="${i-1}">Back</button>`:''}${i<HUNT.length-1?`<button class="primary" data-step="${i+1}" ${block?'disabled':''}>Next: ${HUNT[i+1][0]}</button>`:`<button class="primary" id="toReport">Open Report</button>`}${i===2?'<button id="toScope">Open Scope check</button>':''}</div></div>`};
+
+V.tools=()=>{const pick=targetPicker();const cur=okTargets().find(x=>x.raw===S.asset);
+return `<h2>Tools and methods</h2><p class="mut">ScopeGuard never runs anything. It shows a command only when the target is verified, the method is allowed and authorisation is confirmed. Read it, check the flags against your installed version, and run it yourself. Rate limits are per tool, so run one at a time.</p>${pick}
+<label class="f">Search tools<input id="toolSearch" type="search" placeholder="Name, category or use, e.g. subdomain" autocomplete="off"></label>
+${TOOLS.map(([name,kind,m,what,when,cmd],n)=>{const st=P.methods[m].status,[cat,impact,perm]=META[name];let out='';
+ if(cmd){const L=cur?pathLimits(cur):null;
+  let why=!authorised()?(S.stop?'Testing is stopped.':'Confirm authorisation in Guided hunt, step 1.'):!cur?'Select a verified target.':P.rate.unread&&m!=='passive'?'The rate rule in '+P.rate.unread.id+' could not be read. Fix it on the Program tab.':!usable(m)?(st==='unclear'?'The rules do not permit this method yet.':st==='conditional'?'Confirm the conditions for this method on the Policy tab.':'The policy prohibits this method.'):'';
+  if(!why&&cur.t.host.match(/^[\d.]+$/)&&m==='passive')why='This tool needs a domain name.';
+  if(!why&&(m==='discovery'||m==='scan')&&(L.base||L.ex.length))why=(L.ex.length?'This host has excluded paths ('+L.ex.map(c=>c.id).join(', ')+')':'Scope on this host is limited to '+esc(L.base))+' and this tool cannot be trusted to stay inside that. Test it by hand.';
+  out=why?`<div class="note warn">Command hidden. ${why}</div>`:`<pre id="cmd-${n}">${esc(cmd(cur.t,P.rate.rpm,m==='passive'?(cur.clause.asset.host||cur.t.host):cur.t.host,L))}</pre><div class="row"><button data-copy="cmd-${n}" data-tool="${name}" data-ref="${cur.clause.id}">Copy command</button></div>`}
+ return `<div class="card tool" data-text="${esc([name,cat,kind,what,when].join(' ').toLowerCase())}"><div class="row"><strong>${name}</strong><span class="chip ${/^Passive/.test(kind)?'ok':kind==='Both'?'warn':'bad'}">${kind.toUpperCase()}</span>${chip(st)}</div><dl class="t"><dt>Category</dt><dd>${cat}</dd><dt>Used for</dt><dd>${what}</dd><dt>When</dt><dd>${when}</dd><dt>Typical impact</dt><dd>${impact}</dd><dt>Permission</dt><dd>${perm}</dd></dl>${out}</div>`}).join('')}`};
+
+const CLASSES={'Broken access control / IDOR':'Enforce object ownership and role checks server-side on every request, deny by default, and add regression tests using two accounts.',
+'Cross-site scripting':'Encode output for its rendering context, avoid unsafe DOM sinks, sanitise any permitted HTML and add a restrictive Content Security Policy as defence in depth.',
+'Injection':'Use parameterised queries or safe APIs, validate input against an allowlist and run the component with least privilege.',
+'Authentication / session':'Invalidate sessions server-side on logout and credential change, and make recovery tokens single-use and short-lived.',
+'CSRF':'Require a per-session anti-CSRF token on state-changing requests and set SameSite on session cookies.',
+'SSRF':'Allowlist outbound destinations, block private and link-local ranges after DNS resolution and do not follow redirects blindly.',
+'File upload':'Validate content server-side, generate filenames, store outside the web root and serve from a separate origin.',
+'Business logic':'Enforce workflow state and value limits server-side and make sensitive operations idempotent.',
+'Information disclosure':'Return only the fields the caller needs, remove the exposed resource and rotate any secret that was exposed.',
+'Other':''};
+const CV={AV:['Attack vector',{N:'Network',A:'Adjacent',L:'Local',P:'Physical'}],AC:['Attack complexity',{L:'Low',H:'High'}],PR:['Privileges required',{N:'None',L:'Low',H:'High'}],UI:['User interaction',{N:'None',R:'Required'}],S:['Scope',{U:'Unchanged',C:'Changed'}],C:['Confidentiality',{N:'None',L:'Low',H:'High'}],I:['Integrity',{N:'None',L:'Low',H:'High'}],A:['Availability',{N:'None',L:'Low',H:'High'}]};
+const REP=[['title','Title','[Bug type] in [feature] allows [who] to [do what]',1],['asset','Affected asset and endpoint','Full URL',1],['summary','Summary','Two or three sentences on what is wrong',3],['prereq','Prerequisites and test accounts used','Roles, your test account IDs, any required setup',3],['steps','Reproduction steps','Numbered, starting from a fresh session',7],['impact','Security impact','What an attacker gains, and under what conditions',4],['evidence','Evidence','Redacted requests, responses, screenshot names, timestamps',5],['remediation','Remediation advice','',4],['dupes','Duplicate-check notes','Where you searched, what was similar, why this is different',3]];
+const DUP=['Searched the program\'s disclosed reports','Read known issues and changelog','Checked my own earlier submissions','Confirmed it is one root cause, not several reports of the same bug'];
+const SECRETS=[[/eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+/,'a JWT'],[/(bearer\s+(?!\[)[\w.~+\/-]{12,})/i,'a bearer token'],[/AKIA[0-9A-Z]{16}/,'an AWS access key'],[/(cookie:\s*(?!\[)\S+)/i,'a cookie header'],[/\b(?:\d[ -]?){15,16}\b/,'a possible card number'],[/[\w.+-]+@(?!example\.)[\w-]+\.[\w.-]+/,'an email address'],[/((password|passwd|secret|api[_-]?key)\s*[:=]\s*(?!\[)\S+)/i,'a password or key']];
+function rep(){S.rep.cv=S.rep.cv||{AV:'N',AC:'L',PR:'L',UI:'N',S:'U',C:'N',I:'N',A:'N'};S.rep.cls=S.rep.cls||'Broken access control / IDOR';S.rep.dup=S.rep.dup||{};S.rep.ex=S.rep.ex||false;return S.rep}
+function reportMd(){const R=rep(),c=cvss(R.cv),g=k=>(R[k]||'').trim();
+return `${R.verified?'':'> DRAFT. Requires human verification before submission.\n\n'}# ${g('title')}\n\n**Program:** ${S.f.name}\n**Policy version:** ${S.f.version||'not recorded'}\n**Affected asset and endpoint:** ${g('asset')}\n**Vulnerability class:** ${R.cls}\n**Severity:** ${c.label} (${c.score.toFixed(1)}) \`${c.vector}\`\n\n## Summary\n${g('summary')}\n\n## Prerequisites and test accounts\n${g('prereq')}\n\n## Reproduction steps\n${g('steps')}\n\n## Security impact\n${g('impact')}\n\n## Evidence\n${g('evidence')}\n\n## Remediation advice\n${g('remediation')}\n\n## Duplicate-check notes\n${DUP.filter((d,i)=>R.dup[i]).map(d=>'- '+d).join('\n')}\n\n${g('dupes')}\n`}
+function reportChecks(){const R=rep(),out=[],g=k=>(R[k]||'').trim();
+ if(S.stop)out.push('Testing is stopped. Send the incident message first and follow the program\'s instructions.');
+ REP.forEach(([k,l])=>{if(!g(k))out.push(l+' is empty.')});
+ if(g('asset')){const s=checkScope(g('asset'),P);if(s.verdict!=='allowed')out.push('Affected asset: '+s.why)}
+ if(g('steps')&&lines(R.steps).length<3)out.push('Reproduction steps need at least three separate steps.');
+ if(cvss(R.cv).score===0)out.push('Severity is 0.0. Set at least one impact metric.');
+ if(DUP.some((d,i)=>!R.dup[i]))out.push('Finish the four duplicate checks.');
+ if(P.ex.length&&!R.ex)out.push('Confirm the finding is not one of the excluded types.');
+ if(!R.verified)out.push('This is a draft until you confirm you verified it yourself.');
+ const all=REP.map(x=>R[x[0]]||'').join('\n');SECRETS.forEach(([re,n])=>{if(re.test(all))out.push('The draft appears to contain '+n+'. Redact it.')});
+ return out}
+function reportStatus(){const c=cvss(rep().cv),o=reportChecks();
+ $('sev').innerHTML=`<span class="chip ${c.score<4?'ok':c.score<7?'warn':'bad'}">${c.label.toUpperCase()} ${c.score.toFixed(1)}</span> <code>${c.vector}</code>`;
+ $('checks').innerHTML=o.length?`<div class="note warn"><strong>${o.length} to fix before submitting</strong><ul>${o.map(x=>'<li>'+esc(x)+'</li>').join('')}</ul></div>`:'<div class="note ok">Ready for a final read and submission.</div>';
+ $('md').textContent=reportMd();$('r-verified').checked=!!rep().verified;
+ for(const id of ['copyRep','dlMd','dlPdf'])if($(id))$(id).disabled=o.length>0}
+V.report=()=>{const R=rep();return `<h2>Bounty submission</h2>
+<div class="card">${REP.map(([k,l,h,n])=>`<label class="f">${l}<small>${h}</small>${n==1?`<input id="r-${k}" data-rep="${k}" value="${esc(R[k]||'')}">`:`<textarea id="r-${k}" data-rep="${k}" rows="${n}">${esc(R[k]||'')}</textarea>`}</label>`).join('')}
+<label class="f">Vulnerability class<select id="r-cls">${Object.keys(CLASSES).map(k=>`<option ${k===R.cls?'selected':''}>${k}</option>`).join('')}</select></label>
+<div class="row"><button id="suggest">Add suggested remediation for this class</button></div></div>
+<div class="card"><h3>Severity (CVSS 3.1)</h3><div class="cols" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">${Object.entries(CV).map(([k,[l,o]])=>`<label class="f">${l}<select id="cv-${k}" data-cv="${k}">${Object.entries(o).map(([a,b])=>`<option value="${a}" ${R.cv[k]===a?'selected':''}>${b}</option>`).join('')}</select></label>`).join('')}</div><div id="sev"></div></div>
+<div class="card"><h3>Before you submit</h3>${DUP.map((d,i)=>`<label class="c"><input type="checkbox" data-dup="${i}" ${R.dup[i]?'checked':''}>${d}</label>`).join('')}
+${P.ex.length?`<label class="c"><input type="checkbox" id="r-ex" ${R.ex?'checked':''}>I compared this finding with every excluded type and none applies</label>${clauseList(P.ex)}`:''}</div>
+<div class="card"><label class="c"><input type="checkbox" id="r-verified">I reproduced this myself, checked every statement and sanitised all screenshots</label></div>
+<div id="checks"></div>
+<div class="card"><h3>Preview</h3><pre id="md"></pre><div class="row"><button class="primary" id="copyRep" data-copy="md">Copy report as Markdown</button>${DL?'<button id="dlMd">Download .md</button><button id="dlPdf">Download PDF</button>':''}</div><p class="mut" id="dlMsg" role="status"></p></div>`};
+
+V.log=()=>`<h2>Audit log</h2><p class="mut">Scope checks, confirmations, copied commands, stops and exports, newest first. It is kept in this browser, so it is a record for you and not tamper-proof evidence.</p>
+${DL&&S.log.length?'<div class="row"><button id="dlLog">Download as CSV</button></div><p class="mut" id="dlMsg" role="status"></p>':''}
+<div class="card">${S.log.length?S.log.slice().reverse().map(e=>`<div class="cl" style="grid-template-columns:minmax(0,1fr)"><div><span class="mut">${esc(new Date(e.at).toLocaleString())} · policy ${esc(e.policy)}</span><br><strong>${esc(e.event)}</strong> ${esc([e.target,e.tool,e.ref].filter(Boolean).join(' · '))}</div></div>`).join(''):'<p class="mut">Nothing logged yet. Check a target on the Scope check tab and it will appear here.</p>'}</div>`;
+let pdfLib;
+function loadPdf(){return pdfLib||(pdfLib=new Promise((ok,no)=>{const e=document.createElement('script');e.src='vendor/pdf-lib.min.js';e.onload=()=>ok(window.PDFLib);e.onerror=()=>{pdfLib=null;no(new Error('The PDF library did not load.'))};document.head.appendChild(e)}))}
+async function makePdf(md){const L=await loadPdf(),doc=await L.PDFDocument.create(),font=await doc.embedFont(L.StandardFonts.Courier);
+ let page=doc.addPage([595,842]),y=790;
+ for(const raw of md.replace(/\t/g,'  ').replace(/[^\n\x20-\x7e\xa0-\xff]/gu,'?').split('\n')){
+  for(const ln of raw.match(/.{1,92}/g)||['']){if(y<50){page=doc.addPage([595,842]);y=790}page.drawText(ln,{x:45,y,size:9,font});y-=13}}
+ return new Blob([await doc.save()],{type:'application/pdf'})}
+async function saveFile(filename,make,what){const m=$('dlMsg');try{await DL.save({filename,data:await make()});log('Exported '+what);if($('dlMsg'))$('dlMsg').textContent='Download started: '+filename}catch(x){if(m)m.textContent='Not saved: '+(x&&x.message||'the download was declined')+'. You can copy the text instead.'}}
+const csv=()=>['time,event,target,tool,policy_reference,policy_version',...S.log.map(e=>[e.at,e.event,e.target,e.tool,e.ref,e.policy].map(v=>{v=String(v);if(/^[=+\-@\t\r]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"'}).join(','))].join('\n');
+
+function render(){
+ $('rail').innerHTML=`<div class="brand">ScopeGuard<small>sends no traffic to targets</small></div>${TABS.map(([k,l],i)=>`<button class="tab" data-tab="${k}" aria-current="${k===tab}"><i>${i+1}</i>${l}</button>`).join('')}<button class="stopbtn" id="stopBtn" ${S.stop?'disabled':''}>${S.stop?'Testing stopped':'I saw real data: stop'}</button>`;
+ $('main').innerHTML=stopBanner()+V[tab]();
+ if(tab==='report')reportStatus();
+ save();
+}
+function rebuild(){P=buildPolicy(S.f,S.ov,S.apex)}
+DL={save:async({filename,data})=>{const u=URL.createObjectURL(data),a=document.createElement('a');a.href=u;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}};
+document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.tab)return go(d.tab);
+ if(d.copy){if(d.tool)log('Copied command',S.asset,d.tool,d.ref);else if(d.copy==='md')log('Copied report');const t=$(d.copy).textContent,o=b.textContent;try{await navigator.clipboard.writeText(t);b.textContent='Copied'}catch(x){const r=document.createRange();r.selectNodeContents($(d.copy));getSelection().removeAllRanges();getSelection().addRange(r);b.textContent='Selected. Press Ctrl/⌘+C'}setTimeout(()=>b.textContent=o,1800);return}
+ if(d.ban){S.ov[d.ban]={status:'prohibited'};delete S.ack[d.ban];log('Method marked prohibited',null,d.ban);rebuild();return render()}
+ if(d.unov){delete S.ov[d.unov];rebuild();return render()}
+ if(d.del!==undefined){S.targets.splice(+d.del,1);return render()}
+ if(d.step!==undefined){S.hunt.step=+d.step;return render()}
+ switch(b.id){
+  case'tblRead':{const t=$('tbl').value;let rows;
+   if(/<(table|tr)[\s>]/i.test(t)){const doc=new DOMParser().parseFromString(/<table/i.test(t)?t:'<table>'+t+'</table>','text/html');rows=[...doc.querySelectorAll('tr')].map(tr=>[...tr.children].map(c=>c.textContent))}else rows=textToRows(t);
+   const r=rowsToScope(rows,$('tblDest').value);
+   for(const [k,f] of [['in','inScope'],['out','outScope']])if(r[k].length)S.f[f]=[S.f[f].trim(),...r[k]].filter(Boolean).join('\n');
+   if(r.in.length||r.out.length){S.auth={};S.ov={};S.ack={};S.apex={};S.example=false;rebuild()}
+   lastImport=`<div class="note ${r.review.length?'warn':'ok'}">Added ${r.in.length} in scope and ${r.out.length} out of scope. Check them below.${r.review.length?' '+r.review.length+' row(s) were not added because I could not tell whether they are in scope:<pre style="margin-top:8px">'+esc(r.review.join('\n'))+'</pre>':''}</div>`;
+   return render()}
+  case'dlMd':return saveFile('bounty-report.md',()=>new Blob([reportMd()],{type:'text/markdown'}),'report (Markdown)');
+  case'dlPdf':return saveFile('bounty-report.pdf',()=>makePdf(reportMd()),'report (PDF)');
+  case'dlLog':return saveFile('scopeguard-audit-log.csv',()=>new Blob([csv()],{type:'text/csv'}),'audit log');
+  case'stopBtn':S.stop=new Date().toISOString();log('STOP: testing halted');scrollTo(0,0);return render();
+  case'resumeBtn':if($('resume').value.trim().toLowerCase()==='program confirmed'){S.stop=null;log('Resumed: researcher says program confirmed');S.auth={};S.hunt.step=0;render()}else $('resume').focus();return;
+  case'parse':return go('policy');
+  case'clear':$('confirmClear').hidden=false;return;
+  case'clearNo':$('confirmClear').hidden=true;return;
+  case'clearYes':case'loadEx':{const ex=b.id==='loadEx';if(ex&&!S.example&&!confirmOnce(b))return;
+   lastImport='';S={f:ex?{...EX}:{name:'',version:'',description:'',inScope:'',outScope:'',rules:'',excluded:''},ov:{},apex:{},ack:{},log:S.log,baseline:null,targets:[],asset:'',hunt:{step:0,done:{},notes:{}},auth:{},stop:S.stop,rep:{},example:ex};rebuild();return render()}
+  case'toReport':return go('report');case'toScope':return go('scope');
+  case'suggest':{const R=rep(),s=CLASSES[R.cls];if(s){R.remediation=(R.remediation?R.remediation+'\n':'')+s;render()}return}
+ }});
+function confirmOnce(b){if(b.dataset.armed)return true;b.dataset.armed=1;b.textContent='Click again to replace your program';return false}
+document.addEventListener('submit',e=>{e.preventDefault();if(e.target.id==='scopeForm'){const v=$('target').value.trim();if(!v)return;if(!S.targets.includes(v))S.targets.unshift(v);const r=checkScope(v,P);log('Scope check: '+r.verdict,v,'',r.clause?.id);render();$('target').focus()}});
+document.addEventListener('input',e=>{const t=e.target;
+ if(t.id&&t.id.startsWith('f-')){S.f[t.id.slice(2)]=t.value;S.example=false;if(!['f-name','f-description'].includes(t.id)){S.auth={};S.ov={};S.ack={};if(t.id!=='f-version')S.apex={}}rebuild();return save()}
+ if(t.id==='notes'){S.hunt.notes[S.hunt.step]=t.value;return save()}
+ if(t.id==='toolSearch'){const w=t.value.toLowerCase().split(/\s+/);document.querySelectorAll('.tool').forEach(c=>c.style.display=w.every(x=>c.dataset.text.includes(x))?'':'none')}
+ if(t.dataset.rep){rep()[t.dataset.rep]=t.value;rep().verified=false;reportStatus();save()}});
+document.addEventListener('change',e=>{const t=e.target,d=t.dataset;
+ if(d.cite&&t.value){S.ov[d.cite]={status:'allowed',clause:t.value};log('Method allowed by citation',null,d.cite,t.value);rebuild();return render()}
+ if(d.apex!==undefined){S.apex[d.apex]=t.value;S.auth={};log('Apex resolved: '+(t.value||'unresolved'),d.apex);rebuild();return render()}
+ if(d.ack){if(t.checked){S.ack[d.ack]=ids(d.ack);log('Conditions confirmed',null,d.ack,P.methods[d.ack].clauses.map(c=>c.id).join(' '))}else delete S.ack[d.ack];return render()}
+ if(d.auth){if(S.auth.fp!==fingerprint())S.auth={fp:fingerprint()};S.auth[d.auth]=t.checked;if(authorised()){S.baseline={f:{...S.f},at:new Date().toISOString()};log('Authorisation confirmed')}return render()}
+ if(t.id==='r-verified'){rep().verified=t.checked;reportStatus();return save()}
+ if(d.done){S.hunt.done[d.done]=t.checked;return save()}
+ if(t.id==='asset'){S.asset=t.value;return render()}
+ if(d.cv){rep().cv[d.cv]=t.value;reportStatus();save()}
+ if(d.dup){rep().dup[d.dup]=t.checked;reportStatus();save()}
+ if(t.id==='r-ex'){rep().ex=t.checked;reportStatus();save()}
+ if(t.id==='r-cls'){rep().cls=t.value;reportStatus();save()}});
+render();
+</script>
+</body>
+</html>
